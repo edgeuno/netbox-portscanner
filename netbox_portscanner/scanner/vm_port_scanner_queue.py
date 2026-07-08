@@ -44,6 +44,7 @@ class VMPortScannerQueue:
     _services: list[Tuple] = field(default_factory=(lambda: []))
     _drain_service_queue: bool = False
     _tracker_print_waiting: int = 0
+    _max_parallel_probes: int = 100
 
     @staticmethod
     def test_port_number(host, port, timeout=3):
@@ -196,12 +197,11 @@ class VMPortScannerQueue:
             r_offset = ((page + 1) * self._port_thread_max_size)
             subset = consolidated_list[l_offset:r_offset]
             print(f'\n\nProcessing subset: {l_offset}:{r_offset}\n\n')
-            executor = ThreadPoolExecutor(max_workers=len(subset))
-            futures = [executor.submit(self.process_port, value) for value in subset]
-
-            for future in as_completed(futures):
-                r = future.result()
-            executor.shutdown()
+            max_workers = min(len(subset), self._max_parallel_probes)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [executor.submit(self.process_port, value) for value in subset]
+                for future in as_completed(futures):
+                    future.result()
         return True
 
     @staticmethod
@@ -254,16 +254,18 @@ class VMPortScannerQueue:
         self.define_ports()
         # Init the service queue
         self._init_queue_for_service()
-        pages = math.ceil(len(self._ports) / self._max_parallel_ports)
-        for page in range(0, pages):
-            l_offset = page * self._max_parallel_ports
-            r_offset = ((page + 1) * self._max_parallel_ports)
-            ports_subset = self._ports[l_offset:r_offset]
-            print(f'\n\nPORTS {l_offset}:{r_offset}\n\n')
-            self.process_ip_ports(ports_subset)
+        try:
+            pages = math.ceil(len(self._ports) / self._max_parallel_ports)
+            for page in range(0, pages):
+                l_offset = page * self._max_parallel_ports
+                r_offset = ((page + 1) * self._max_parallel_ports)
+                ports_subset = self._ports[l_offset:r_offset]
+                print(f'\n\nPORTS {l_offset}:{r_offset}\n\n')
+                self.process_ip_ports(ports_subset)
+        finally:
+            self._drain_service_queue = True
+            result = self._service_queue_thread.result()
+            print(result)
 
-        self._drain_service_queue = True
-        result = self._service_queue_thread.result()
-        print(result)
         self.clear_vm_ports()
         print("---Total run time %s seconds ---" % (time.time() - start_time))
